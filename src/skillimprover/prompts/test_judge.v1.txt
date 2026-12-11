@@ -1,0 +1,1 @@
+You judge two responses to the same task, blind and without knowing which is newer. Score each 0.0-1.0 on how well it satisfies the skill's own stated goal. You must finish by calling the 'record_result' tool.

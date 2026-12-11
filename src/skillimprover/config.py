@@ -1,0 +1,218 @@
+"""Loads and validates .skillimprover/config.yaml (plan.md §11)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+_DEFAULT_CONFIG_PATH = Path(__file__).parent / "config.default.yaml"
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+class Config:
+    """Validated, merged configuration: the packaged `config.default.yaml`
+    with the project's own `.skillimprover/config.yaml` (if present)
+    merged on top (plan.md §11). Exposes typed accessors only for what
+    P1 actually uses; everything else is reachable via `.raw` until a
+    later phase needs typed access to it — a full dataclass tree mirroring
+    every section now would model config no stage reads yet."""
+
+    def __init__(self, data: dict):
+        self._data = data
+
+    @property
+    def raw(self) -> dict:
+        return self._data
+
+    def get(self, section: str, key: str):
+        return self._data[section][key]
+
+    @property
+    def discovery_scan_paths(self) -> list[str]:
+        return self._data["discovery"]["scan_paths"]
+
+    @property
+    def discovery_include(self) -> list[str]:
+        return self._data["discovery"]["include"]
+
+    @property
+    def discovery_exclude(self) -> list[str]:
+        return self._data["discovery"]["exclude"]
+
+    @property
+    def api_key_env(self) -> str:
+        return self._data["api_key_env"]
+
+    @property
+    def writer_model(self) -> str:
+        return self._data["models"]["writer"]
+
+    @property
+    def gateway_max_retries(self) -> int:
+        return self._data["gateway"]["max_retries"]
+
+    @property
+    def gateway_base_backoff_seconds(self) -> float:
+        return self._data["gateway"]["base_backoff_seconds"]
+
+    @property
+    def gateway_max_backoff_seconds(self) -> float:
+        return self._data["gateway"]["max_backoff_seconds"]
+
+    @property
+    def research_trusted_domains(self) -> dict[str, list[str]]:
+        return self._data["research"]["trusted_domains"]
+
+    @property
+    def research_max_sources_per_finding(self) -> int:
+        return self._data["research"]["max_sources_per_finding"]
+
+    @property
+    def judge_model(self) -> str:
+        return self._data["models"]["judge"]
+
+    @property
+    def test_generator_model(self) -> str:
+        return self._data["models"]["test_generator"]
+
+    @property
+    def testing_held_out_ratio(self) -> float:
+        return self._data["testing"]["held_out_ratio"]
+
+    @property
+    def testing_min_tests_for_held_out(self) -> int:
+        return self._data["testing"]["min_tests_for_held_out"]
+
+    @property
+    def quality_guards_max_diff_lines_per_change(self) -> int:
+        return self._data["quality_guards"]["max_diff_lines_per_change"]
+
+    @property
+    def quality_guards_max_diff_lines_per_change_structural(self) -> int:
+        return self._data["quality_guards"]["max_diff_lines_per_change_structural"]
+
+    @property
+    def quality_guards_section_scope_slack_lines(self) -> int:
+        return self._data["quality_guards"]["section_scope_slack_lines"]
+
+    @property
+    def quality_guards_max_propose_test_iterations(self) -> int:
+        return self._data["quality_guards"]["max_propose_test_iterations"]
+
+    @property
+    def budgets_max_tokens_per_run(self) -> int:
+        return self._data["budgets"]["max_tokens_per_run"]
+
+    @property
+    def budgets_max_searches_per_run(self) -> int:
+        return self._data["budgets"]["max_searches_per_run"]
+
+    @property
+    def triggers_watch_releases_for(self) -> list[str]:
+        return self._data["triggers"]["watch_releases_for"]
+
+    @property
+    def horizon_scan_enabled(self) -> bool:
+        return self._data["horizon_scan"]["enabled"]
+
+    @property
+    def horizon_scan_max_searches_per_skill(self) -> int:
+        return self._data["horizon_scan"]["max_searches_per_skill"]
+
+    @property
+    def version_intelligence_enabled(self) -> bool:
+        return self._data["version_intelligence"]["enabled"]
+
+    @property
+    def version_intelligence_min_latest_age_days(self) -> int:
+        return self._data["version_intelligence"]["min_latest_age_days"]
+
+    @property
+    def knowledge_repository_path(self) -> str:
+        return self._data["knowledge_repository"]["path"]
+
+    @property
+    def knowledge_repository_ttl_days(self) -> int:
+        return self._data["knowledge_repository"]["ttl_days"]
+
+    @property
+    def knowledge_repository_soft_revalidate_at_pct(self) -> float:
+        return self._data["knowledge_repository"]["soft_revalidate_at_pct"]
+
+    @property
+    def knowledge_repository_min_corroborating_sources(self) -> int:
+        return self._data["knowledge_repository"]["min_corroborating_sources"]
+
+    @property
+    def quality_guards_evidence_tier_floor_low(self) -> str:
+        return self._data["quality_guards"]["evidence_tier_floor_by_risk"]["low"]
+
+
+    @property
+    def horizon_scan_cadence_days(self) -> int:
+        return self._data["horizon_scan"]["cadence_days"]
+
+    @property
+    def feedback_manual_command(self) -> bool:
+        return self._data["feedback"]["manual_command"]
+
+    @property
+    def feedback_automated_local_signals(self) -> bool:
+        return self._data["feedback"]["automated_local_signals"]
+
+    @property
+    def feedback_min_occurrences(self) -> int:
+        return self._data["feedback"]["min_occurrences"]
+
+    @property
+    def feedback_window_days(self) -> int:
+        return self._data["feedback"]["window_days"]
+
+    @property
+    def triggers_security_watch(self) -> bool:
+        return self._data["triggers"]["security_watch"]
+
+    @property
+    def triggers_security_watch_check_hours(self) -> float:
+        return self._data["triggers"]["security_watch_check_hours"]
+
+    @property
+    def concurrency_lock_wait_timeout_minutes(self) -> float:
+        return self._data["concurrency"]["lock_wait_timeout_minutes"]
+
+    @property
+    def quality_guards_min_evidence_per_opportunity_finding(self) -> int:
+        return self._data["quality_guards"]["min_evidence_per_opportunity_finding"]
+
+
+class ConfigLoader:
+    """Loading/merging is a separate responsibility from reading config
+    values (SRP) — this class produces a Config; Config never touches
+    the filesystem itself."""
+
+    def __init__(self, default_config_path: Path = _DEFAULT_CONFIG_PATH):
+        self._default_config_path = default_config_path
+
+    def load(self, project_root: Path) -> Config:
+        defaults = self._read_yaml(self._default_config_path)
+        project_config_path = project_root / ".skillimprover" / "config.yaml"
+        if project_config_path.is_file():
+            overrides = self._read_yaml(project_config_path)
+            return Config(_deep_merge(defaults, overrides))
+        return Config(defaults)
+
+    @staticmethod
+    def _read_yaml(path: Path) -> dict:
+        with path.open(encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+        return data if isinstance(data, dict) else {}

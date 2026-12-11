@@ -1,0 +1,134 @@
+"""Wires stage 9 into the pipeline: which targets a given skill can go to,
+retrying once, and undoing the change if delivery still fails (plan.md §9)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from skillimprover import git_utils
+from skillimprover.adapters import FormatAdapter
+from skillimprover.models import DeliveryResult, DeliveryStatus, DeliveryTarget, InstallRecord, SkillModel
+from skillimprover.pipeline.deliver import (
+    ClaudeAiDeliveryAdapter,
+    ClaudeApiDeliveryAdapter,
+    ClaudeCodeGlobalDeliveryAdapter,
+    ClaudeCodeProjectDeliveryAdapter,
+    DeliverStage,
+    DownloadDeliveryAdapter,
+    InstallsTracker,
+    PlainTextDeliveryAdapter,
+)
+from skillimprover.state_machine import ChangeState
+
+_LOCAL = (DeliveryTarget.CLAUDE_CODE_GLOBAL, DeliveryTarget.CLAUDE_CODE_PROJECT)
+# These need a SKILL.md package; other formats only have text to hand over.
+_PACKAGE_ONLY = (*_LOCAL, DeliveryTarget.CLAUDE_AI, DeliveryTarget.CLAUDE_API)
+
+
+class Deliverer:
+    def __init__(self, project_root: Path, journal, installs: InstallsTracker, format_adapter: FormatAdapter,
+                 targets: list[str], *, api_client=None, global_skills_dir: Path | None = None):
+        self._root = project_root
+        self._journal = journal
+        self._installs = installs
+        self._format_adapter = format_adapter
+        self._targets = [DeliveryTarget(t) for t in targets]
+        self._api_client = api_client  # zero-argument callable returning an Anthropic skills resource
+        self._global_dir = global_skills_dir
+
+    def deliver(self, skill: SkillModel, targets: list[DeliveryTarget] | None = None) -> list[DeliveryResult]:
+        results = []
+        for target in targets or self._targets:
+            refusal = self._unsuitable(skill, target)
+            if refusal:
+                results.append(refusal)
+                continue
+            try:
+                stage = DeliverStage({target: self._adapter(target)}, self._installs)
+                [result] = stage.deliver(skill, self._format_adapter, [target])
+                if result.status is DeliveryStatus.DELIVERY_FAILED:
+                    [result] = stage.deliver(skill, self._format_adapter, [target])
+            except Exception as exc:  # noqa: BLE001 — reported per target; one bad target never blocks another
+                result = DeliveryResult(target, DeliveryStatus.DELIVERY_FAILED, message=str(exc))
+            results.append(result)
+        return results
+
+    def after_apply(self, change_id: str, skill: SkillModel, previous: SkillModel) -> tuple[str, str]:
+        """(final state, what to tell the user)."""
+        results = self.deliver(skill)
+        detail = "; ".join(f"{r.target.value}: {r.status.value}" + (f" ({r.message})" if r.message else "") for r in results)
+        failed = [r for r in results if r.status is DeliveryStatus.DELIVERY_FAILED]
+        delivered = [r.target.value for r in results if r.status is DeliveryStatus.DELIVERED]
+        if not failed:
+            self._journal.event(skill, "delivered", change_id=change_id, targets=delivered)
+            return ChangeState.DELIVERED.value, detail
+
+        self._journal.event(skill, "delivery_failed", change_id=change_id, detail=detail)
+        try:
+            source = skill.source.file
+            git_utils.checkout_head(git_utils.find_repo_root(source), source)
+            self.rollback_targets(previous, [DeliveryTarget(t) for t in delivered])
+        except (git_utils.GitError, OSError) as exc:
+            self._journal.event(skill, "rollback_failed", change_id=change_id, detail=str(exc))
+            return ChangeState.ROLLBACK_FAILED.value, f"{detail}; the revert failed too: {exc}"
+        self._journal.event(skill, "rolled_back", change_id=change_id, detail="delivery failed")
+        return ChangeState.ROLLED_BACK.value, detail
+
+    def rollback_targets(self, skill: SkillModel, targets: list[DeliveryTarget]) -> list[DeliveryResult]:
+        """`skill` is the restored version. A local copy is re-written with it:
+        git cannot restore one that was never committed, and nothing is deleted."""
+        results = []
+        for target in targets:
+            installed: InstallRecord | None = self._installs.get(skill.name, target)
+            if installed is None:
+                continue
+            if target in _LOCAL:
+                results.extend(self.deliver(skill, [target]))
+                continue
+            result = self._adapter(target).rollback(skill, installed)
+            if result.status is DeliveryStatus.ROLLED_BACK:
+                self._installs.clear(skill.name, target)
+            results.append(result)
+        return results
+
+    def target_dir(self, skill: SkillModel, target: DeliveryTarget) -> Path:
+        base = self._global_dir or Path.home() / ".claude" / "skills"
+        if target is DeliveryTarget.CLAUDE_CODE_PROJECT:
+            base = self._root / ".claude" / "skills"
+        return base / skill.name
+
+    def _unsuitable(self, skill: SkillModel, target: DeliveryTarget) -> DeliveryResult | None:
+        def say(status: DeliveryStatus, message: str) -> DeliveryResult:
+            return DeliveryResult(target, status, message=message)
+
+        if target in _PACKAGE_ONLY and skill.format != "skill_md":
+            return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"{skill.format} skills cannot be installed as a package")
+        if target not in _LOCAL:
+            return None
+        if skill.source.kind == "git_repo":
+            return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, "the change is on a branch of the source repository")
+        if not skill.name or "/" in skill.name or skill.name.startswith("."):
+            return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"unsafe skill name {skill.name!r}")
+        directory = self.target_dir(skill, target)
+        if directory.resolve() == skill.source.path.parent.resolve():
+            return say(DeliveryStatus.DELIVERED, "already in place")
+        if (directory / "SKILL.md").exists() and self._installs.get(skill.name, target) is None:
+            # Something this tool did not put there: overwriting it could lose work.
+            return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"{directory} already holds a skill skillimp did not install")
+        return None
+
+    def _adapter(self, target: DeliveryTarget):
+        downloads = self._root / ".skillimprover" / "downloads"
+        if target is DeliveryTarget.DOWNLOAD:
+            return DownloadDeliveryAdapter(downloads)
+        if target is DeliveryTarget.CLAUDE_AI:
+            return ClaudeAiDeliveryAdapter(downloads)
+        if target is DeliveryTarget.PLAIN_TEXT:
+            return PlainTextDeliveryAdapter(downloads)
+        if target is DeliveryTarget.CLAUDE_CODE_PROJECT:
+            return ClaudeCodeProjectDeliveryAdapter(self._root)
+        if target is DeliveryTarget.CLAUDE_CODE_GLOBAL:
+            return ClaudeCodeGlobalDeliveryAdapter(self._global_dir or Path.home() / ".claude" / "skills")
+        if self._api_client is None:
+            raise ValueError("the claude_api target needs an API key")
+        return ClaudeApiDeliveryAdapter(self._api_client())

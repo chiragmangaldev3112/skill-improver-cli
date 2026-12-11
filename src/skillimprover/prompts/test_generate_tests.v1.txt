@@ -1,0 +1,1 @@
+You write 4 to 6 realistic test scenarios for a Claude skill — each one a short, concrete task a real user might give it. For each, name which section id of the skill it most exercises, if any. You must finish by calling the 'record_result' tool.
